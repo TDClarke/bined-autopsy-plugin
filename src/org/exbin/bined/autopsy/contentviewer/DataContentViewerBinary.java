@@ -1,5 +1,5 @@
 /*
- * Copyright (C) ExBin Project
+ * Copyright (C) ExBin Project, https://exbin.org
  *
  * Copyright 2011-2019 Basis Technology Corp.
  * Contact: carrier <at> sleuthkit <dot> org
@@ -24,23 +24,40 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
-import javax.annotation.Nonnull;
-import org.sleuthkit.autopsy.coreutils.Logger;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.util.logging.Logger;
 import javax.swing.JMenuItem;
 import javax.swing.JSplitPane;
 import org.exbin.bined.EditMode;
-import org.exbin.bined.autopsy.gui.BinEdComponentFileApi;
-import org.exbin.bined.autopsy.gui.BinEdComponentPanel;
-import org.exbin.bined.autopsy.hexpat.ContentByteSource;
-import org.exbin.bined.autopsy.hexpat.ByteSource;
-import org.exbin.bined.autopsy.hexpat.HexPatColorizer;
-import org.exbin.bined.autopsy.hexpat.HexPatHighlightPainter;
-import org.exbin.bined.autopsy.hexpat.HexPatPanel;
-import org.exbin.bined.autopsy.hexpat.HexPattern;
-import org.exbin.bined.autopsy.hexpat.PatternNode;
-import org.exbin.bined.swing.extended.ExtCodeArea;
-import org.exbin.framework.bined.FileHandlingMode;
-import org.exbin.framework.utils.LanguageUtils;
+import org.exbin.bined.autopsy.BinEdAutopsyDocking;
+import org.exbin.bined.autopsy.Installer;
+import org.exbin.bined.autopsy.gui.BinEdFilePanel;
+import org.exbin.bined.autopsy.settings.IntegrationOptions;
+import org.exbin.bined.jaguif.component.BinEdDataComponent;
+import org.exbin.bined.jaguif.component.gui.BinEdComponentPanel;
+import org.exbin.bined.jaguif.document.BinaryFileDocument;
+import org.exbin.bined.jaguif.document.BinEdFileManager;
+import org.exbin.bined.jaguif.document.BinedDocumentModule;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.ByteSource;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.ContentByteSource;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.HexPatColorizer;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.HexPatPanel;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.HexPattern;
+import org.exbin.bined.jaguif.hexpat.service.hexpat.PatternNode;
+import org.exbin.bined.jaguif.search.BinedSearchModule;
+import org.exbin.bined.swing.section.SectCodeArea;
+import org.exbin.bined.swing.section.SectionCodeAreaPainter;
+import org.exbin.jaguif.App;
+import org.exbin.jaguif.context.api.ContextStateManagement;
+import org.exbin.jaguif.docking.api.ContextDocking;
+import org.exbin.jaguif.frame.api.FrameModuleApi;
+import org.exbin.jaguif.options.api.OptionsModuleApi;
+import org.exbin.jaguif.options.settings.api.OptionsSettingsManagement;
+import org.exbin.jaguif.options.settings.api.OptionsSettingsModuleApi;
+import org.exbin.jaguif.options.settings.api.SettingsOptionsProvider;
+import org.exbin.jaguif.language.api.LanguageModuleApi;
+import org.jspecify.annotations.NullMarked;
 import org.openide.nodes.Node;
 import org.openide.util.NbBundle.Messages;
 import org.openide.util.lookup.ServiceProvider;
@@ -51,17 +68,17 @@ import org.sleuthkit.datamodel.Content;
 
 /**
  * Binary view of file contents.
- *
- * @author ExBin Project (https://exbin.org)
  */
 @SuppressWarnings("PMD.SingularField") // UI widgets cause lots of false positives
 @ServiceProvider(service = DataContentViewer.class, position = 1)
+@NullMarked
 public class DataContentViewerBinary extends javax.swing.JPanel implements DataContentViewer {
 
-    private final java.util.ResourceBundle resourceBundle = LanguageUtils.getResourceBundleByClass(DataContentViewerBinary.class);
+    protected final java.util.ResourceBundle resourceBundle = App.getModule(LanguageModuleApi.class).getBundle(DataContentViewerBinary.class);
 
-    private Content dataSource;
-    private BinEdComponentPanel componentPanel = new BinEdComponentPanel();
+    protected Content dataSource;
+    protected final BinEdFilePanel filePanel = new BinEdFilePanel();
+    protected boolean initialized = false;
 
     // .hexpat pattern viewer shown below the hex pane
     private final HexPatColorizer hexPatColorizer = new HexPatColorizer();
@@ -69,9 +86,9 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
     private JSplitPane hexSplitPane;
     private boolean selectingFromPatternTree = false;
 
-    private Mode mode = Mode.NO_DATA;
+    protected Mode mode = Mode.NO_DATA;
 
-    private static final Logger logger = Logger.getLogger(DataContentViewerBinary.class.getName());
+    protected static final Logger logger = Logger.getLogger(DataContentViewerBinary.class.getName());
 
     public DataContentViewerBinary() {
         initComponents();
@@ -80,92 +97,18 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
     }
 
     private void init() {
-        componentPanel.setFileApi(new BinEdComponentFileApi() {
+        filePanel.addFocusListener(new FocusAdapter() {
             @Override
-            public boolean isSaveSupported() {
-                return false;
-            }
-
-            @Override
-            public void saveDocument() {
-                throw new IllegalStateException();
-            }
-
-            @Override
-            public void switchFileHandlingMode(FileHandlingMode newHandlingMode) {
-                // ignore
-            }
-
-            @Override
-            public void closeData() {
-                // ignore
-            }
-        });
-        ExtCodeArea codeArea = componentPanel.getCodeArea();
-        codeArea.setEditMode(EditMode.READ_ONLY);
-        codeArea.setPainter(new HexPatHighlightPainter(codeArea, hexPatColorizer) {
-            @Override
-            public void paintComponent(Graphics g) {
-                try {
-                    super.paintComponent(g);
-                } catch (ContentBinaryData.TskReadException ex) {
-                    String message = String.format(resourceBundle.getString("textArea.errorText"), ex.getPosition(), ex.getPosition() + ex.getLength());
-                    if (mode == Mode.ERROR) {
-                        textArea.append("\n" + message);
-                    } else {
-                        textArea.setText(message);
-                        switchMode(Mode.ERROR);
-                    }
-                } catch (Exception ex) {
-                    String message = String.format(resourceBundle.getString("textArea.exceptionText"), ex.getMessage());
-                    if (mode == Mode.ERROR) {
-                        textArea.append("\n" + message);
-                    } else {
-                        textArea.setText(message);
-                        switchMode(Mode.ERROR);
-                    }
+            public void focusGained(FocusEvent e) {
+                BinaryFileDocument document = filePanel.getDocument();
+                if (document != null) {
+                    FrameModuleApi frameModule = App.getModule(FrameModuleApi.class);
+                    ContextStateManagement contextManager = frameModule.getFrameStateManager();
+                    BinEdAutopsyDocking docking = (BinEdAutopsyDocking) contextManager.getActiveState(ContextDocking.class);
+                    docking.setActiveDocument(document);
                 }
             }
         });
-
-        hexPatPanel = new HexPatPanel(new HexPatPanel.Host() {
-            @Override
-            public ByteSource createDataSource() {
-                // separate ContentBinaryData: it is read on a worker thread and has its own page cache
-                return dataSource == null ? null : new ContentByteSource(new ContentBinaryData(dataSource));
-            }
-
-            @Override
-            public void nodeSelected(PatternNode node) {
-                selectingFromPatternTree = true;
-                try {
-                    if (node.size > 0) {
-                        codeArea.setSelection(node.offset, node.offset + node.size);
-                    } else {
-                        codeArea.clearSelection();
-                    }
-                    codeArea.setCaretPosition(node.offset);
-                    codeArea.revealCursor();
-                } finally {
-                    selectingFromPatternTree = false;
-                }
-            }
-
-            @Override
-            public void resultChanged(HexPattern.Result result) {
-                hexPatColorizer.setResult(result);
-                codeArea.repaint();
-            }
-        });
-        codeArea.addCaretMovedListener((caretPosition) -> {
-            if (!selectingFromPatternTree) {
-                hexPatPanel.selectPosition(caretPosition.getDataPosition());
-            }
-        });
-        hexSplitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, componentPanel, hexPatPanel);
-        hexSplitPane.setResizeWeight(0.65);
-        hexSplitPane.setContinuousLayout(true);
-
         ActionListener textAreaActionListener = (ActionEvent e) -> {
             JMenuItem jmi = (JMenuItem) e.getSource();
             if (jmi.equals(copyMenuItem)) {
@@ -188,11 +131,10 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
                     break;
                 }
                 case DATA: {
-                    remove(hexSplitPane);
+                    remove(hexSplitPane); // Normally filePanel
                     break;
                 }
                 case ERROR: {
-//                    remove(toolbarPanel);
                     remove(textAreaScrollPane);
                     break;
                 }
@@ -205,11 +147,10 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
                     break;
                 }
                 case DATA: {
-                    add(hexSplitPane, BorderLayout.CENTER);
+                    add(hexSplitPane, BorderLayout.CENTER); // Normally filePanel
                     break;
                 }
                 case ERROR: {
-//                    add(toolbarPanel, BorderLayout.NORTH);
                     add(textAreaScrollPane, BorderLayout.CENTER);
                     break;
                 }
@@ -281,12 +222,107 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
         }
 
         dataSource = content;
-        componentPanel.getCodeArea().setCaretPosition(0);
-        componentPanel.setContentData(new ContentBinaryData(dataSource));
+        BinaryFileDocument fileDocument;
+        if (!initialized) {
+            fileDocument = DataContentViewerBinary.createBinaryFileDocument();
+            BinedDocumentModule binedDocumentModule = App.getModule(BinedDocumentModule.class);
+            BinEdFileManager fileManager = binedDocumentModule.getFileManager();
+            BinEdDataComponent dataComponent = fileDocument.getDataComponent();
+            fileManager.initDataComponent(dataComponent);
+            fileManager.initCommandHandler(dataComponent);
+            BinedSearchModule searchModule = App.getModule(BinedSearchModule.class);
+            dataComponent.setSearchController(searchModule.createBinarySearchController(dataComponent));
+
+            SectCodeArea codeArea = (SectCodeArea) fileDocument.getCodeArea();
+            codeArea.setEditMode(EditMode.READ_ONLY);
+            SectionCodeAreaPainter oldPainter = (SectionCodeAreaPainter) codeArea.getPainter();
+            SectionCodeAreaPainter painter = new SectionCodeAreaPainter(codeArea) {
+                @Override
+                public void paintComponent(Graphics g) {
+                    try {
+                        super.paintComponent(g);
+                    } catch (ContentBinaryData.TskReadException ex) {
+                        String message = String.format(resourceBundle.getString("textArea.errorText"), ex.getPosition(), ex.getPosition() + ex.getLength());
+                        if (mode == Mode.ERROR) {
+                            textArea.append("\n" + message);
+                        } else {
+                            textArea.setText(message);
+                            switchMode(Mode.ERROR);
+                        }
+                    } catch (Exception ex) {
+                        String message = String.format(resourceBundle.getString("textArea.exceptionText"), ex.getMessage());
+                        if (mode == Mode.ERROR) {
+                            textArea.append("\n" + message);
+                        } else {
+                            textArea.setText(message);
+                            switchMode(Mode.ERROR);
+                        }
+                    }
+                }
+            };
+            painter.setColorAssessor(oldPainter.getColorAssessor());
+            painter.setCharAssessor(oldPainter.getCharAssessor());
+            codeArea.setPainter(painter);
+            filePanel.setDocument(fileDocument);
+
+            OptionsSettingsModuleApi optionsSettingsModule = App.getModule(OptionsSettingsModuleApi.class);
+            OptionsSettingsManagement settingsManager = optionsSettingsModule.getMainSettingsManager();
+            SettingsOptionsProvider settingsOptionsProvider = settingsManager.getSettingsOptionsProvider();
+            fileDocument.applySettings(settingsOptionsProvider);
+
+            OptionsModuleApi optionsModule = App.getModule(OptionsModuleApi.class);
+            filePanel.loadFromOptions(optionsModule.getAppOptions());
+
+            // Add bottom section
+            hexPatPanel = new HexPatPanel(new HexPatPanel.Host() {
+                @Override
+                public ByteSource createDataSource() {
+                    // separate ContentBinaryData: it is read on a worker thread and has its own page cache
+                    return dataSource == null ? null : new ContentByteSource(new ContentBinaryData(dataSource));
+                }
+
+                @Override
+                public void nodeSelected(PatternNode node) {
+                    SectCodeArea codeArea = filePanel.getCodeArea();
+                    selectingFromPatternTree = true;
+                    try {
+                        if (node.size > 0) {
+                            codeArea.setSelection(node.offset, node.offset + node.size);
+                        } else {
+                            codeArea.clearSelection();
+                        }
+                        codeArea.setActiveCaretPosition(node.offset);
+                        codeArea.revealCursor();
+                    } finally {
+                        selectingFromPatternTree = false;
+                    }
+                }
+
+                @Override
+                public void resultChanged(HexPattern.Result result) {
+                    hexPatColorizer.setResult(result);
+                    SectCodeArea codeArea = filePanel.getCodeArea();
+                    codeArea.repaint();
+                }
+            });
+            codeArea.addCaretMovedListener((caretPosition) -> {
+                if (!selectingFromPatternTree) {
+                    hexPatPanel.selectPosition(caretPosition.getDataPosition());
+                }
+            });
+            hexSplitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, filePanel, hexPatPanel);
+            hexSplitPane.setResizeWeight(0.65);
+            hexSplitPane.setContinuousLayout(true);
+
+            initialized = true;
+        } else {
+            fileDocument = filePanel.getDocument();
+        }
+
+        fileDocument.loadFrom(new DataContentDocumentSource(dataSource));
+        ((SectCodeArea) filePanel.getCodeArea()).setCaretPosition(0);
+
         switchMode(Mode.DATA);
-        // evaluate the selected .hexpat pattern (if any) on the newly shown file
-        hexPatPanel.clear();
-        hexPatPanel.reload();
     }
 
     @Override
@@ -308,8 +344,10 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
     public void resetComponent() {
         // clear / reset the fields
         this.dataSource = null;
-        componentPanel.setContentData(null);
-        hexPatPanel.clear();
+        BinaryFileDocument document = filePanel.getDocument();
+        if (document != null) {
+            document.clearFile();
+        }
         switchMode(Mode.NO_DATA);
     }
 
@@ -327,10 +365,39 @@ public class DataContentViewerBinary extends javax.swing.JPanel implements DataC
         return 1;
     }
 
-    @Nonnull
     @Override
     public Component getComponent() {
         return this;
+    }
+
+    public static BinaryFileDocument createBinaryFileDocument() {
+        return new BinaryFileDocument(new BinEdDataComponent(new BinEdComponentPanel()));
+    }
+
+    public static void registerIntegration() {
+        Installer.addIntegrationOptionsListener(new Installer.IntegrationOptionsListener() {
+            @Override
+            public void integrationInit(IntegrationOptions integrationOptions) {
+                if (integrationOptions.isRegisterFileMenuOpenAsBinary()) {
+                    install();
+                } else {
+                    uninstall();
+                }
+            }
+
+            @Override
+            public void uninstallIntegration() {
+                uninstall();
+            }
+        });
+    }
+
+    public static void install() {
+        // TODO
+    }
+
+    public static void uninstall() {
+        // TODO
     }
 
     private enum Mode {
